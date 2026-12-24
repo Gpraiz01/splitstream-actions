@@ -53,3 +53,17 @@ describe('workflow configuration', () => {
     expect(isValidCron('0 0 1--2 * *')).toBe(false);
   });
 });
+
+describe('CI malware scan (#52)', () => {
+  it('runs the scanner as its own job on pull requests', () => {
+    const workflow = parse(readFileSync('.github/workflows/ci.yml', 'utf8')) as {
+      on: { pull_request?: { branches?: string[] } };
+      jobs: Record<string, { name?: string; steps?: Array<{ run?: string }> }>;
+    };
+    expect(workflow.on.pull_request?.branches).toContain('main');
+    const job = workflow.jobs['malware-scan'];
+    expect(job?.name).toBe('Malware scan');
+    const runs = job?.steps?.map((step) => step.run).filter(Boolean) ?? [];
+    expect(runs.some((run) => run === 'npm run scan:ci')).toBe(true);
+  });
+});

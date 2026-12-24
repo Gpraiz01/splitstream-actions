@@ -59,17 +59,11 @@ jobs:
       - name: Build scanner
         run: npm run scan:build
 
-      # Pull requests scan only the files changed in the diff (added,
-      # modified, renamed, and copied files; deleted files are skipped and
-      # symlinks are reported, never followed). If the diff cannot be taken,
-      # the scanner falls back to the full tree and says why.
+      # Pull requests run the full scanner (build + scan) and fail on
+      # high/critical findings.
       - name: Scan changed files
         if: github.event_name == 'pull_request'
-        run: >-
-          npm run scan --
-          --incremental
-          --base "${{ github.event.pull_request.base.sha }}"
-          --head "${{ github.event.pull_request.head.sha }}"
+        run: npm run scan:ci
 
       # Pushes to main (and anything that is not a pull request) scan the
       # whole checkout for leaked keys, download-and-run shell lines, reverse

@@ -39,6 +39,12 @@ therefore limited to:
 6. Rotate the oracle keypair if it is ever suspected of exposure, and update
    `oracleAccount` in the registry in the same change.
 
+## Malware scanner
+
+The scanner rules, severities, and false-positive handling are documented in
+[docs/malware-scanner.md](docs/malware-scanner.md). The CI "Malware scan" job runs
+the scanner on every pull request and fails on `high`/`critical` findings.
+
 ## Reporting a vulnerability
 
 Do **not** open a public issue. Report privately to the maintainers via GitHub

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkFencedExamples, checkRelativeLinks } from '../scripts/check-docs.mjs';
+import { SCAN_RULES } from '../src/scanner.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -99,5 +100,26 @@ describe('Merkle golden fixture regeneration docs (#112)', () => {
   it('links the fixture comment and developer guide to the procedure', () => {
     expect(fixture.$comment).toContain("CONTRIBUTING.md 'Regenerating the fixture'");
     expect(developerGuide).toContain('../CONTRIBUTING.md#regenerating-the-fixture');
+  });
+});
+
+describe('malware scanner docs (#50)', () => {
+  it('documents every SCAN_RULES id and severity', () => {
+    const page = readFileSync('docs/malware-scanner.md', 'utf8');
+    for (const rule of SCAN_RULES) {
+      expect(page, rule.id).toContain(rule.id);
+      expect(page, rule.id).toContain(rule.severity);
+    }
+    for (const extra of [
+      'high-entropy-string',
+      'npmrc-unknown-registry',
+      'scan-limit',
+      'scan-timeout',
+      'archive-limit',
+      'invalid-suppression',
+      'suppressed',
+    ]) {
+      expect(page, extra).toContain(extra);
+    }
   });
 });

@@ -20,7 +20,9 @@ One workflow run closes one cycle. Everything below happens inside
    is bounded — lines are truncated to 10,000 chars and each file has a 1s
    scan budget; hitting either bound is reported as a low-severity finding
    rather than silently skipped. `.git/`, `node_modules/`, `dist/`,
-   `target/`, and test fixtures are skipped. A reviewed line can waive one
+   `target/`, and test fixtures are skipped. Zip and tar archives (including
+   nested ones) are inspected member by member within configured bounds. A
+   reviewed line can waive one
    rule with a `splitstream-scan-ignore` comment (same line) or a
    `splitstream-scan-ignore-next-line` comment (line above), each naming the
    rule id followed by `-- <reason>`; the

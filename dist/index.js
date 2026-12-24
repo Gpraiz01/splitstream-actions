@@ -105619,7 +105619,10 @@ function describeRelayError(err) {
 
 ;// CONCATENATED MODULE: external "node:child_process"
 const external_node_child_process_namespaceObject = __WEBPACK_EXTERNAL_createRequire(import.meta.url)("node:child_process");
+// EXTERNAL MODULE: external "node:zlib"
+var external_node_zlib_ = __nccwpck_require__(8522);
 ;// CONCATENATED MODULE: ./src/scanner.ts
+
 
 
 
@@ -105650,6 +105653,7 @@ const DEFAULT_IGNORE = [
     'src/scanner.ts',
     'test/scanner.test.ts',
     'test/scanner-extensions.test.ts',
+    'test/scanner-archives.test.ts',
     'test/incremental.test.ts',
     'test/symlinks.test.ts',
     'test/fixtures/',
@@ -105843,8 +105847,13 @@ function scanNpmrc(file, content, allowedHosts = DEFAULT_ALLOWED_REGISTRY_HOSTS)
     }
     return findings;
 }
+/** Basename of a file, including files nested inside archives (`a.zip!dir/.npmrc`). */
+function memberBaseName(file) {
+    const bang = file.lastIndexOf('!');
+    return (0,external_node_path_namespaceObject.basename)(bang === -1 ? file : file.slice(bang + 1));
+}
 function isNpmrc(file) {
-    return (0,external_node_path_namespaceObject.basename)(file) === '.npmrc';
+    return memberBaseName(file) === '.npmrc';
 }
 function snippetOf(line) {
     const trimmed = line.trim();
@@ -105911,7 +105920,7 @@ function scanText(file, content, options = {}) {
     const maxScanMs = options.maxScanMsPerFile ?? 1_000;
     const now = options.now ?? Date.now;
     const deadline = now() + maxScanMs;
-    const checkEntropy = (options.entropy ?? true) && !ENTROPY_SKIP_FILES.has((0,external_node_path_namespaceObject.basename)(file));
+    const checkEntropy = (options.entropy ?? true) && !ENTROPY_SKIP_FILES.has(memberBaseName(file));
     const findings = [];
     const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -106127,6 +106136,267 @@ function formatSymlink(report) {
                 : 'target inside the repository, not followed or scanned';
     return `${report.path}: symlink -> ${report.target} (${where})`;
 }
+function archiveLimit(file, message, snippet) {
+    return {
+        file,
+        line: 1,
+        rule: 'archive-limit',
+        severity: 'low',
+        message,
+        snippet: snippetOf(snippet),
+    };
+}
+function hasZipMagic(buffer) {
+    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b)
+        return false;
+    const third = buffer[2];
+    const fourth = buffer[3];
+    return ((third === 0x03 && fourth === 0x04) ||
+        (third === 0x05 && fourth === 0x06) ||
+        (third === 0x07 && fourth === 0x08));
+}
+function hasTarMagic(buffer) {
+    return buffer.length >= 262 && buffer.toString('ascii', 257, 262) === 'ustar';
+}
+function detectArchive(buffer, name) {
+    if (hasZipMagic(buffer))
+        return 'zip';
+    const lower = name.toLowerCase();
+    if (buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b) {
+        if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz'))
+            return 'tar.gz';
+    }
+    if (lower.endsWith('.tar') || hasTarMagic(buffer))
+        return 'tar';
+    return undefined;
+}
+function isSafeArchiveMember(name) {
+    return name !== '' && !name.endsWith('/') && !name.includes('\u0000');
+}
+function scanArchiveMember(archiveFile, memberName, data, depth, options, budget) {
+    const cleanName = memberName.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!isSafeArchiveMember(cleanName))
+        return [];
+    const file = `${archiveFile}!${cleanName}`;
+    const kind = detectArchive(data, cleanName);
+    if (kind !== undefined) {
+        const maxDepth = options.maxArchiveDepth ?? 3;
+        if (depth + 1 > maxDepth) {
+            return [
+                archiveLimit(file, `Nested archive exceeds maxArchiveDepth=${maxDepth}; not inspected`, cleanName),
+            ];
+        }
+        return scanArchiveBuffer(file, data, kind, depth + 1, options, budget);
+    }
+    if (data.includes(0))
+        return []; // binary member
+    return scanText(file, data.toString('utf8'), options);
+}
+function scanZipBuffer(archiveFile, buffer, depth, options, budget) {
+    const findings = [];
+    const maxMembers = options.maxArchiveMembers ?? 500;
+    const maxMemberBytes = options.maxArchiveMemberBytes ?? options.maxFileBytes ?? 2 * 1024 * 1024;
+    const maxTotalBytes = options.maxArchiveTotalBytes ?? 16 * 1024 * 1024;
+    const minEocd = Math.max(0, buffer.length - 22 - 0xffff);
+    let eocd = -1;
+    for (let i = buffer.length - 22; i >= minEocd; i--) {
+        if (buffer.readUInt32LE(i) === 0x06054b50) {
+            eocd = i;
+            break;
+        }
+    }
+    if (eocd < 0) {
+        return [archiveLimit(archiveFile, 'Zip archive has no end-of-central-directory record; not inspected', archiveFile)];
+    }
+    const entryCount = buffer.readUInt16LE(eocd + 10);
+    const cdSize = buffer.readUInt32LE(eocd + 12);
+    const cdOffset = buffer.readUInt32LE(eocd + 16);
+    if (entryCount === 0xffff || cdOffset === 0xffffffff || cdSize === 0xffffffff) {
+        return [archiveLimit(archiveFile, 'ZIP64 archives are not supported; not inspected', archiveFile)];
+    }
+    const cdEnd = cdOffset + cdSize;
+    if (cdOffset > buffer.length || cdEnd > buffer.length) {
+        return [archiveLimit(archiveFile, 'Zip central directory is outside the archive bounds; not inspected', archiveFile)];
+    }
+    let pos = cdOffset;
+    for (let index = 0; index < entryCount; index++) {
+        if (pos + 46 > cdEnd || buffer.readUInt32LE(pos) !== 0x02014b50) {
+            findings.push(archiveLimit(archiveFile, 'Zip central directory entry is malformed; remaining entries skipped', archiveFile));
+            break;
+        }
+        const flags = buffer.readUInt16LE(pos + 8);
+        const method = buffer.readUInt16LE(pos + 10);
+        const compressedSize = buffer.readUInt32LE(pos + 20);
+        const uncompressedSize = buffer.readUInt32LE(pos + 24);
+        const nameLength = buffer.readUInt16LE(pos + 28);
+        const extraLength = buffer.readUInt16LE(pos + 30);
+        const commentLength = buffer.readUInt16LE(pos + 32);
+        const localOffset = buffer.readUInt32LE(pos + 42);
+        const nameStart = pos + 46;
+        const nameEnd = nameStart + nameLength;
+        if (nameEnd > cdEnd) {
+            findings.push(archiveLimit(archiveFile, 'Zip central directory entry name is truncated; remaining entries skipped', archiveFile));
+            break;
+        }
+        const name = buffer.toString('utf8', nameStart, nameEnd);
+        pos = nameEnd + extraLength + commentLength;
+        if (name.endsWith('/'))
+            continue;
+        if ((flags & 0x1) !== 0) {
+            findings.push(archiveLimit(`${archiveFile}!${name}`, 'Encrypted zip member skipped', name));
+            continue;
+        }
+        if (method !== 0 && method !== 8) {
+            findings.push(archiveLimit(`${archiveFile}!${name}`, `Zip member uses unsupported compression method ${method}; skipped`, name));
+            continue;
+        }
+        if (budget.members + 1 > maxMembers) {
+            findings.push(archiveLimit(archiveFile, `Archive exceeds the ${maxMembers} member inspection limit; remaining members skipped`, archiveFile));
+            break;
+        }
+        if (uncompressedSize > maxMemberBytes) {
+            findings.push(archiveLimit(`${archiveFile}!${name}`, `Archive member exceeds the ${maxMemberBytes} byte member limit; skipped`, name));
+            continue;
+        }
+        if (localOffset + 30 > buffer.length || buffer.readUInt32LE(localOffset) !== 0x04034b50) {
+            findings.push(archiveLimit(`${archiveFile}!${name}`, 'Zip local file header is malformed; member skipped', name));
+            continue;
+        }
+        const dataStart = localOffset + 30 + buffer.readUInt16LE(localOffset + 26) + buffer.readUInt16LE(localOffset + 28);
+        const dataEnd = dataStart + compressedSize;
+        if (dataStart > buffer.length || dataEnd > buffer.length) {
+            findings.push(archiveLimit(`${archiveFile}!${name}`, 'Zip member data is truncated; skipped', name));
+            continue;
+        }
+        const compressed = buffer.subarray(dataStart, dataEnd);
+        let raw;
+        try {
+            raw =
+                method === 0
+                    ? compressed
+                    : (0,external_node_zlib_.inflateRawSync)(compressed, { maxOutputLength: maxMemberBytes });
+        }
+        catch {
+            findings.push(archiveLimit(`${archiveFile}!${name}`, `Zip member could not be decompressed within the ${maxMemberBytes} byte member limit; skipped`, name));
+            continue;
+        }
+        if (raw.length > maxMemberBytes) {
+            findings.push(archiveLimit(`${archiveFile}!${name}`, `Archive member exceeds the ${maxMemberBytes} byte member limit; skipped`, name));
+            continue;
+        }
+        if (budget.bytes + raw.length > maxTotalBytes) {
+            findings.push(archiveLimit(archiveFile, `Archive tree exceeds the ${maxTotalBytes} byte uncompressed limit; remaining members skipped`, name));
+            break;
+        }
+        budget.members++;
+        budget.bytes += raw.length;
+        findings.push(...scanArchiveMember(archiveFile, name, raw, depth, options, budget));
+    }
+    return findings;
+}
+function parseOctal(field) {
+    if (field.length > 0 && (field[0] & 0x80) !== 0) {
+        let value = 0n;
+        for (let i = 1; i < field.length; i++)
+            value = value * 256n + BigInt(field[i]);
+        if (value > BigInt(Number.MAX_SAFE_INTEGER))
+            return null;
+        return Number(value);
+    }
+    const text = field.toString('ascii').replace(/\u0000.*$/, '').trim();
+    if (text === '')
+        return 0;
+    if (!/^[0-7]+$/.test(text))
+        return null;
+    const value = Number.parseInt(text, 8);
+    return Number.isSafeInteger(value) ? value : null;
+}
+function scanTarBuffer(archiveFile, buffer, depth, options, budget) {
+    const findings = [];
+    const maxMembers = options.maxArchiveMembers ?? 500;
+    const maxMemberBytes = options.maxArchiveMemberBytes ?? options.maxFileBytes ?? 2 * 1024 * 1024;
+    const maxTotalBytes = options.maxArchiveTotalBytes ?? 16 * 1024 * 1024;
+    let pos = 0;
+    let pendingLongName;
+    while (pos + 512 <= buffer.length) {
+        const header = buffer.subarray(pos, pos + 512);
+        if (header.every((byte) => byte === 0))
+            break;
+        const size = parseOctal(header.subarray(124, 136));
+        if (size === null) {
+            findings.push(archiveLimit(archiveFile, 'Tar header has an invalid size field; remaining entries skipped', archiveFile));
+            break;
+        }
+        const type = String.fromCharCode(header[156] ?? 0);
+        const dataStart = pos + 512;
+        const dataEnd = dataStart + size;
+        const next = dataStart + Math.ceil(size / 512) * 512;
+        if (dataEnd > buffer.length) {
+            findings.push(archiveLimit(archiveFile, 'Tar header has an invalid size field; remaining entries skipped', archiveFile));
+            break;
+        }
+        if (type === 'L') {
+            pendingLongName = buffer.toString('utf8', dataStart, dataEnd).replace(/\u0000.*$/, '');
+            pos = next;
+            continue;
+        }
+        if (type === 'K' || type === 'x' || type === 'g') {
+            pos = next;
+            continue;
+        }
+        if (type === '0' || type === '\u0000' || type === '7') {
+            let nameField = header.toString('utf8', 0, 100).replace(/\u0000.*$/, '');
+            const prefix = header.toString('utf8', 345, 500).replace(/\u0000.*$/, '');
+            if (prefix !== '')
+                nameField = `${prefix}/${nameField}`;
+            const name = pendingLongName ?? nameField;
+            pendingLongName = undefined;
+            if (isSafeArchiveMember(name)) {
+                if (budget.members + 1 > maxMembers) {
+                    findings.push(archiveLimit(archiveFile, `Archive exceeds the ${maxMembers} member inspection limit; remaining members skipped`, archiveFile));
+                    break;
+                }
+                if (size > maxMemberBytes) {
+                    findings.push(archiveLimit(`${archiveFile}!${name}`, `Archive member exceeds the ${maxMemberBytes} byte member limit; skipped`, name));
+                }
+                else if (budget.bytes + size > maxTotalBytes) {
+                    findings.push(archiveLimit(archiveFile, `Archive tree exceeds the ${maxTotalBytes} byte uncompressed limit; remaining members skipped`, name));
+                    break;
+                }
+                else {
+                    budget.members++;
+                    budget.bytes += size;
+                    findings.push(...scanArchiveMember(archiveFile, name, buffer.subarray(dataStart, dataEnd), depth, options, budget));
+                }
+            }
+        }
+        else {
+            pendingLongName = undefined;
+        }
+        pos = next;
+    }
+    return findings;
+}
+function scanArchiveBuffer(archiveFile, buffer, kind, depth, options, budget) {
+    if (kind === 'zip')
+        return scanZipBuffer(archiveFile, buffer, depth, options, budget);
+    if (kind === 'tar')
+        return scanTarBuffer(archiveFile, buffer, depth, options, budget);
+    const maxTotalBytes = options.maxArchiveTotalBytes ?? 16 * 1024 * 1024;
+    let tar;
+    try {
+        tar = (0,external_node_zlib_.gunzipSync)(buffer, { maxOutputLength: maxTotalBytes });
+    }
+    catch {
+        return [
+            archiveLimit(archiveFile, `Gzip tar archive could not be decompressed within the ${maxTotalBytes} byte uncompressed limit; skipped`, archiveFile),
+        ];
+    }
+    if (!hasTarMagic(tar)) {
+        return [archiveLimit(archiveFile, 'Gzip archive does not contain a tar stream; not inspected', archiveFile)];
+    }
+    return scanTarBuffer(archiveFile, tar, depth, options, budget);
+}
 /**
  * Recursively scans a directory tree for malware indicators and reports every
  * symbolic link. Skips binaries and ignored paths. Symlinks are never
@@ -106158,10 +106428,16 @@ function scanRepository(rootDir, options = {}) {
             const stat = (0,external_node_fs_namespaceObject.lstatSync)(full);
             if (stat.size > maxBytes)
                 continue;
-            const content = (0,external_node_fs_namespaceObject.readFileSync)(full, 'utf8');
-            if (content.includes('\u0000'))
+            const raw = (0,external_node_fs_namespaceObject.readFileSync)(full);
+            const relPosix = rel.split('\\').join('/');
+            const kind = options.archive === false ? undefined : detectArchive(raw, relPosix);
+            if (kind !== undefined) {
+                findings.push(...scanArchiveBuffer(relPosix, raw, kind, 1, options, { members: 0, bytes: 0 }));
+                continue;
+            }
+            if (raw.includes(0))
                 continue; // binary
-            findings.push(...scanText(rel.split('\\').join('/'), content, options));
+            findings.push(...scanText(relPosix, raw.toString('utf8'), options));
         }
     };
     walk(rootDir);

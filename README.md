@@ -336,6 +336,9 @@ single reviewed line; it keeps the rest of the scan in force.
 
 ### Suppressing a reviewed scanner finding
 
+See [docs/malware-scanner.md](docs/malware-scanner.md) for the full rule
+reference, severities, and suppression rules.
+
 A reviewed line can waive exactly one scanner rule with a comment that says why
 it is safe, either on the line itself or on the line directly above it:
 
