@@ -267,10 +267,14 @@ async function main(): Promise<void> {
 
   // --- ingestion + issue counts ---
   const octokit = getOctokit(githubToken);
+  if (registry.skipBots === true) {
+    core.info('skipBots=true: merged PRs authored by bots will be skipped');
+  }
   const { contributions, mergedPrCount, revertedPrs, warnings } = await ingestCycle(
     octokit,
     registry.repos,
     sinceIso,
+    { skipBots: registry.skipBots === true },
   );
   for (const warning of warnings) core.warning(warning);
   core.info(

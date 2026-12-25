@@ -92,6 +92,12 @@ tracked repos, inside the cycle window.** That is the whole rule.
 
 - **No label of any kind is read.** Complexity, type, size and `points:*` labels
   are informational only and play no part in payout math.
+- A closing keyword can be in the PR body or in any commit message of the
+  merged PR. `owner/repo#N` and full GitHub URLs count only when they point at
+  the PR's own repo; other repos are ignored, never re-read as this repo's
+  issue numbers.
+- Set `skipBots: true` in the registry to ignore PRs authored by bots (a login
+  ending in `[bot]`, or GitHub type `Bot`); each skipped PR logs a warning.
 - Every qualifying issue counts equally — **one issue, one share** of the pool
   denominator. Nothing weights an issue by difficulty.
 - Each distinct issue closed by a contributor's PRs increments their count
@@ -167,9 +173,13 @@ GITHUB_TOKEN / ORACLE_SECRET ┘                                                
    overlap the previous cycle and could double-count merged PRs. Dry-run
    artifacts (`cycle-<id>.dry-run.json`) never advance the window.
 3. **Ingest** — for every repo in the registry, crawls merged PRs inside the
-   window and matches GitHub closing keywords in PR bodies. Issue numbers are
-   always resolved as owner/repo/issueNumber — numbers are only unique per repo.
-   A PR whose `updated_at` is later than `merged_at` has that timestamp recorded
+   window and matches GitHub closing keywords in PR bodies **and PR commit
+   messages**. Issue numbers are always resolved as owner/repo/issueNumber —
+   numbers are only unique per repo. `owner/repo#N` resolves only when it names
+   the PR's own repo; cross-repo references are ignored. With
+   `skipBots: true`, bot-authored PRs are skipped with a warning. GitHub rate
+   limits are retried with bounded backoff and `Retry-After` is honored. A PR
+   whose `updated_at` is later than `merged_at` has that timestamp recorded
    as `bodyEditedAt` and produces a warning, because a post-merge body edit could
    have added closing keywords and changed payout math.
 4. **Payouts** — the
@@ -300,6 +310,7 @@ oracleAccount: GORACLE...               # the relay's own public key, for self-v
 tokenContract: CABCDEF...               # deployed SEP-41 token contract id
 vaultContract: CVAULT123...             # one deployed splitstream-core contract for the whole org treasury
 network: testnet                        # "testnet" | "mainnet"
+skipBots: true                          # optional: skip merged PRs authored by bots
 ```
 
 Validation is deliberately strict: G/C strkeys are checksum-verified (length +

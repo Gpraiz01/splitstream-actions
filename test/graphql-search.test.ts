@@ -77,6 +77,9 @@ describe('findMergedPullRequests GraphQL search', () => {
         octokit,
         [{ owner: 'org', name: 'repo' }],
         '2026-01-01T00:00:00Z',
+        // No retry here: this test covers the error wrapping, and retry/backoff
+        // itself is covered by test/ingest-hardening.test.ts.
+        { retry: { maxAttempts: 1 } },
       ),
     ).rejects.toThrow(IngestError);
   });

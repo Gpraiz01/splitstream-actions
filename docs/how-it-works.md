@@ -63,12 +63,18 @@ One workflow run closes one cycle. Everything below happens inside
 3. **Ingest**. `ingestCycle()` (`src/ingest.ts`) lists closed PRs in every repo
    in `repos` (`octokit.paginate(octokit.rest.pulls.list, { state: 'closed',
    per_page: 100 })`), keeps those whose `merged_at` is at or after the window
-   start, and matches GitHub closing keywords in each PR body. A PR closed
-   without merging, one with an unparseable `merged_at`, or one with no author
-   is skipped with a warning. A PR whose `updated_at` postdates `merged_at` is
-   recorded with a `bodyEditedAt` timestamp and warned about: GitHub's REST API
-   does not expose a separate body-edit timestamp, so a post-merge update is
-   surfaced for review as a possible changed closing reference.
+   start, and matches GitHub closing keywords in each PR body **and in every
+   commit message of the PR**. A PR closed without merging, one with an
+   unparseable `merged_at`, or one with no author is skipped with a warning.
+   When `skipBots: true` is set in the registry, merged PRs authored by bots
+   (login ending in `[bot]`, or GitHub type `Bot`) are skipped with a warning
+   before they can add contributions. Every GitHub API call is retried with
+   backoff on primary or secondary rate limits, honoring `Retry-After` (and
+   `X-RateLimit-Reset`) up to a bounded delay, so a temporary limit no longer
+   aborts the cycle. A PR whose `updated_at` postdates `merged_at` is recorded
+   with a `bodyEditedAt` timestamp and warned about: GitHub's REST API does not
+   expose a separate body-edit timestamp, so a post-merge update is surfaced for
+   review as a possible changed closing reference.
 4. **Count**. `countIssuesByContributor()` (`src/counts.ts`) reduces the
    (PR, issue) pairs to distinct issues per PR author. Distinctness is per
    `owner/repo#issueNumber`, because issue numbers are only unique within a
@@ -134,10 +140,13 @@ That is the whole rule.**
 - **No label of any kind is read.** Complexity, type, size and `points:*` labels
   are informational only and play no part in payout math.
 - Recognized keywords are `close`/`closes`/`closed`, `fix`/`fixes`/`fixed`, and
-  `resolve`/`resolves`/`resolved`, each followed by `#<issue-number>`, matched
-  case-insensitively (`CLOSING_KEYWORD_RE` in `src/ingest.ts`). References are
-  only matched inside the PR's own repo — `owner/repo#123` is not a closing
-  reference, matching GitHub's own behaviour.
+  `resolve`/`resolves`/`resolved`, each followed by an issue reference, matched
+  case-insensitively (`CLOSING_KEYWORD_RE` in `src/ingest.ts`). The keyword may
+  be in the PR body or in any commit message of the merged PR. `#123` and
+  `/issues/123` always resolve against the PR's own repo. `owner/repo#123` and
+  full GitHub URLs resolve only when they name that same repo
+  (case-insensitively); a reference to another repo is ignored, never counted
+  against a number in this repo.
 - Every qualifying issue counts equally: one issue, one share of the pool
   denominator. Nothing weights an issue by difficulty.
 - Each distinct issue closed by a contributor's PRs increments their count
@@ -209,7 +218,27 @@ usually spread across several repos under the same owner.
 
 Set `repos` to exactly the repos whose merged PRs should pay out of this
 treasury. A repo left out of the list contributes nothing, and no warning is
-emitted for it.
+emitted for it. Within a PR, an `owner/repo#N` reference is resolved only when
+it names the PR's own repo; cross-repo references are ignored consistently in
+PR bodies and commit messages.
+
+## Bot authors
+
+Bot PRs (for example Dependabot) can contain closing keywords and would
+otherwise add contributions. Set `skipBots: true` in the registry to skip every
+merged PR whose author is a bot — a login ending in `[bot]`, or a GitHub author
+of type `Bot` — and log a warning for each skipped PR. The option is off by
+default, so existing registries keep their current behavior until they opt in.
+
+## GitHub API rate limits
+
+Ingestion retries GitHub API calls (GraphQL search, PR listing, repository
+lookup, and commit listing) when GitHub returns a primary or secondary rate
+limit. It honors the `Retry-After` header and the primary-limit
+`X-RateLimit-Reset` timestamp, then falls back to exponential backoff. Waits are
+bounded (default: 5 attempts, 1 second base delay, 60 second cap) so a long
+limit cannot stall the job indefinitely; if the limit outlasts the retries, the
+cycle still fails loudly with the original GitHub error.
 
 ## Oracle and vault preflight
 

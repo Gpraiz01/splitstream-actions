@@ -97535,9 +97535,9 @@ const $ZodNumberFormat = /*@__PURE__*/ $constructor("$ZodNumberFormat", (inst, d
     $ZodCheckNumberFormat.init(inst, def);
     $ZodNumber.init(inst, def); // no format checks
 });
-const $ZodBoolean = /*@__PURE__*/ (/* unused pure expression or super */ null && (core.$constructor("$ZodBoolean", (inst, def) => {
+const $ZodBoolean = /*@__PURE__*/ $constructor("$ZodBoolean", (inst, def) => {
     $ZodType.init(inst, def);
-    inst._zod.pattern = regexes.boolean;
+    inst._zod.pattern = regexes_boolean;
     inst._zod.parse = (payload, _ctx) => {
         if (def.coerce)
             try {
@@ -97555,7 +97555,7 @@ const $ZodBoolean = /*@__PURE__*/ (/* unused pure expression or super */ null &&
         });
         return payload;
     };
-})));
+});
 const $ZodBigInt = /*@__PURE__*/ $constructor("$ZodBigInt", (inst, def) => {
     $ZodType.init(inst, def);
     inst._zod.pattern = bigint;
@@ -99806,7 +99806,7 @@ function _uint32(Class, params) {
 function _boolean(Class, params) {
     return new Class({
         type: "boolean",
-        ...util.normalizeParams(params),
+        ...normalizeParams(params),
     });
 }
 // @__NO_SIDE_EFFECTS__
@@ -102773,13 +102773,13 @@ function int32(params) {
 function uint32(params) {
     return core._uint32(ZodNumberFormat, params);
 }
-const ZodBoolean = /*@__PURE__*/ (/* unused pure expression or super */ null && (core.$constructor("ZodBoolean", (inst, def) => {
-    core.$ZodBoolean.init(inst, def);
+const ZodBoolean = /*@__PURE__*/ $constructor("ZodBoolean", (inst, def) => {
+    $ZodBoolean.init(inst, def);
     ZodType.init(inst, def);
-    inst._zod.processJSONSchema = (ctx, json, params) => processors.booleanProcessor(inst, ctx, json, params);
-})));
+    inst._zod.processJSONSchema = (ctx, json, params) => booleanProcessor(inst, ctx, json, params);
+});
 function schemas_boolean(params) {
-    return core._boolean(ZodBoolean, params);
+    return _boolean(ZodBoolean, params);
 }
 const ZodBigInt = /*@__PURE__*/ $constructor("ZodBigInt", (inst, def) => {
     $ZodBigInt.init(inst, def);
@@ -103713,6 +103713,9 @@ const splitstreamConfigSchema = object({
     tokenContract: contractStrkey('tokenContract'),
     vaultContract: contractStrkey('vaultContract'),
     network: schemas_enum(['testnet', 'mainnet'], { error: "network must be 'testnet' or 'mainnet'" }),
+    skipBots: schemas_boolean({ error: 'skipBots must be true or false' })
+        .optional()
+        .describe('Skip merged PRs authored by bots (login ending in [bot] or type Bot)'),
 })
     .strict();
 
@@ -103793,16 +103796,20 @@ class IngestError extends Error {
 }
 /**
  * GitHub's closing-keyword set: close/closes/closed, fix/fixes/fixed,
- * resolve/resolves/resolved, followed by #<issue-number>. Issue references are
- * only ever matched inside the PR's own repo — cross-repo refs like
- * `owner/repo#123` are not (GitHub only auto-closes same-repo issues).
+ * resolve/resolves/resolved, followed by an issue reference. GitHub only
+ * auto-closes issues in the PR's own repo, so every reference is normalised to
+ * the PR's (owner, repo, number) triple:
+ *
+ *  - `#123` and `/issues/123` / `/pull/123` resolve against the PR's repo.
+ *  - `owner/repo#123` and a full GitHub issue/pull URL resolve only when
+ *    owner/repo match the PR's repo (case-insensitively); a reference to any
+ *    other repo is ignored, never counted against this repo's issue numbers.
  *
  * The regex is deliberately permissive about what sits between the keyword and
- * the `#`: GitHub accepts any whitespace (including newlines) and colons, and
- * the keyword may be surrounded by punctuation or formatting. It also accepts
- * markdown link forms such as `fixes [#linked issue](https://.../123)`.
+ * the reference: GitHub accepts any whitespace (including newlines) and colons,
+ * and the keyword may be surrounded by punctuation or formatting.
  */
-const CLOSING_KEYWORD_RE = /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b[\s:,.:;-]*(?:#|\/(?:issues|pulls)\/)(\d+)\b/gi;
+const CLOSING_KEYWORD_RE = /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b[\s:,.:;-]*(?:(?:https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pulls?)\/)|(?:([\w.-]+)\/([\w.-]+)#)|\/(?:issues|pulls)\/|#)(\d+)\b/gi;
 /** Character used for removed content so matches cannot cross an ignored region. */
 const IGNORED_MARKER = '\u0000';
 /** Replaces each character with `filler` while preserving line breaks. */
@@ -103964,7 +103971,7 @@ function stripIgnoredMarkdown(body) {
  * Extracts closing references from prose, ignoring quoted examples, fenced code
  * blocks, inline code spans, and HTML comments.
  */
-function extractClosingIssueRefs(body) {
+function extractClosingIssueRefs(body, context) {
     if (body === null || body === '')
         return [];
     const cleaned = stripIgnoredMarkdown(body);
@@ -103972,7 +103979,24 @@ function extractClosingIssueRefs(body) {
     CLOSING_KEYWORD_RE.lastIndex = 0;
     let match;
     while ((match = CLOSING_KEYWORD_RE.exec(cleaned)) !== null) {
-        refs.add(Number(match[1]));
+        const urlOwner = match[1];
+        const urlRepo = match[2];
+        const shortOwner = match[3];
+        const shortRepo = match[4];
+        const issueNumber = Number(match[5]);
+        const explicitOwner = urlOwner ?? shortOwner;
+        if (explicitOwner !== undefined) {
+            const explicitRepo = (urlOwner !== undefined ? urlRepo : shortRepo) ?? '';
+            // Without a PR context we cannot prove the reference is same-repo, so a
+            // cross-repo-looking owner/repo#N stays ignored (the historical rule).
+            if (context === undefined)
+                continue;
+            if (explicitOwner.toLowerCase() !== context.owner.toLowerCase() ||
+                explicitRepo.toLowerCase() !== context.repo.toLowerCase()) {
+                continue;
+            }
+        }
+        refs.add(issueNumber);
     }
     return [...refs];
 }
@@ -103989,7 +104013,126 @@ function isRevertPullRequest(pr) {
         return true;
     return pr.body !== null && REVERT_BODY_RE.test(pr.body);
 }
-async function findMergedPullRequests(octokit, repos, sinceIso) {
+function readHeader(err, name) {
+    const container = err?.response?.headers ?? err?.headers;
+    if (container === undefined || container === null)
+        return undefined;
+    if (typeof container.get === 'function') {
+        const value = container.get(name);
+        return value ?? undefined;
+    }
+    if (typeof container !== 'object')
+        return undefined;
+    const record = container;
+    const value = record[name] ?? record[name.toLowerCase()] ?? record[name.toUpperCase()];
+    if (value === undefined || value === null)
+        return undefined;
+    return String(value);
+}
+function errorMessage(err) {
+    const record = err;
+    const parts = [];
+    if (typeof record?.message === 'string')
+        parts.push(record.message);
+    if (Array.isArray(record?.errors)) {
+        for (const item of record.errors) {
+            if (typeof item?.message === 'string')
+                parts.push(item.message);
+            if (typeof item?.type === 'string')
+                parts.push(item.type);
+        }
+    }
+    if (typeof record?.response?.data?.message === 'string') {
+        parts.push(record.response.data.message);
+    }
+    return parts.join(' ');
+}
+/** True for GitHub primary and secondary rate-limit errors, including GraphQL. */
+function isRateLimitError(err) {
+    const status = err?.status ??
+        err?.response?.status;
+    const message = errorMessage(err);
+    if (status === 429)
+        return true;
+    if (/rate[\s_]?limit|secondary rate|abuse detection|too many requests/i.test(message))
+        return true;
+    return (status === 403 &&
+        (readHeader(err, 'x-ratelimit-remaining') === '0' || readHeader(err, 'retry-after') !== undefined));
+}
+/**
+ * Delay before the next attempt: honor `retry-after` (seconds or HTTP date)
+ * first, then the primary-limit `x-ratelimit-reset` epoch, then exponential
+ * backoff. Every delay is capped at `maxDelayMs` so a long reset cannot stall a
+ * CI job indefinitely.
+ */
+function computeRetryDelayMs(err, attempt, options = {}) {
+    const baseDelayMs = options.baseDelayMs ?? 1000;
+    const maxDelayMs = options.maxDelayMs ?? 60_000;
+    const retryAfter = readHeader(err, 'retry-after');
+    if (retryAfter !== undefined) {
+        const seconds = Number(retryAfter);
+        if (Number.isFinite(seconds) && seconds >= 0) {
+            return Math.min(seconds * 1000, maxDelayMs);
+        }
+        const dateMs = Date.parse(retryAfter);
+        if (!Number.isNaN(dateMs)) {
+            return Math.min(Math.max(dateMs - Date.now(), 0), maxDelayMs);
+        }
+    }
+    if (readHeader(err, 'x-ratelimit-remaining') === '0') {
+        const reset = Number(readHeader(err, 'x-ratelimit-reset'));
+        if (Number.isFinite(reset)) {
+            const delayMs = reset * 1000 - Date.now();
+            if (delayMs > 0)
+                return Math.min(delayMs, maxDelayMs);
+        }
+    }
+    const exponent = Math.max(0, attempt - 1);
+    return Math.min(baseDelayMs * 2 ** exponent, maxDelayMs);
+}
+/** Runs an API call, retrying only rate-limit failures with backoff. */
+async function withRateLimitRetry(operation, options = {}) {
+    const maxAttempts = Math.max(1, options.maxAttempts ?? 5);
+    const sleep = options.sleep ?? ((delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)));
+    for (let attempt = 1;; attempt += 1) {
+        try {
+            return await operation();
+        }
+        catch (err) {
+            if (attempt >= maxAttempts || !isRateLimitError(err))
+                throw err;
+            await sleep(computeRetryDelayMs(err, attempt, options));
+        }
+    }
+}
+/** True when a PR author is a bot (GitHub App `[bot]` login or type Bot). */
+function isBotAuthor(login, type) {
+    return (type ?? '').toLowerCase() === 'bot' || /\[bot\]$/i.test(login.trim());
+}
+/** Fetches every commit message of one PR via REST, when that endpoint exists. */
+async function fetchPullRequestCommitMessages(octokit, owner, repo, pullNumber, retry) {
+    const listCommits = octokit.rest.pulls?.listCommits;
+    if (typeof listCommits !== 'function')
+        return [];
+    const messages = [];
+    try {
+        for (let page = 1;; page += 1) {
+            const { data } = await withRateLimitRetry(() => listCommits({ owner, repo, pull_number: pullNumber, per_page: 100, page }), retry);
+            for (const item of data) {
+                const message = item?.commit?.message;
+                if (typeof message === 'string' && message !== '')
+                    messages.push(message);
+            }
+            if (data.length < 100)
+                break;
+        }
+    }
+    catch (err) {
+        throw new IngestError(`failed to list commits for PR #${pullNumber} in ${owner}/${repo}: ${describeError(err)}`, { cause: err });
+    }
+    return messages;
+}
+async function findMergedPullRequests(octokit, repos, sinceIso, options = {}) {
     const prs = [];
     const warnings = [];
     // The window is half-open — [since, now) — and the boundary is decided on
@@ -104008,7 +104151,7 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
         let repo = rawRepo;
         if (typeof octokit.rest.repos?.get === 'function') {
             try {
-                const { data: repoData } = await octokit.rest.repos.get({ owner: rawOwner, repo: rawRepo });
+                const { data: repoData } = await withRateLimitRetry(() => octokit.rest.repos.get({ owner: rawOwner, repo: rawRepo }), options.retry);
                 if (repoData?.owner?.login && repoData?.name) {
                     if (repoData.owner.login !== rawOwner || repoData.name !== rawRepo) {
                         warnings.push(`repository ${rawOwner}/${rawRepo} moved to ${repoData.owner.login}/${repoData.name}; using canonical location`);
@@ -104044,7 +104187,10 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
                 body
                 mergedAt
                 updatedAt
-                author { login }
+                author { login __typename }
+                commits(last: 100) {
+                  nodes { commit { message } }
+                }
               }
             }
           }
@@ -104053,10 +104199,10 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
             try {
                 let cursor = null;
                 for (;;) {
-                    const res = await octokit.graphql(query, {
+                    const res = await withRateLimitRetry(() => octokit.graphql(query, {
                         q: `repo:${owner}/${repo} is:pr is:merged merged:>=${sinceIso}`,
                         cursor,
-                    });
+                    }), options.retry);
                     for (const node of res.search.nodes) {
                         if (!node || typeof node.number !== 'number')
                             continue;
@@ -104066,7 +104212,12 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
                             body: node.body ?? null,
                             merged_at: node.mergedAt,
                             updated_at: node.updatedAt,
-                            user: node.author ? { login: node.author.login } : null,
+                            user: node.author
+                                ? { login: node.author.login, type: node.author.__typename }
+                                : null,
+                            commitMessages: node.commits?.nodes
+                                ?.map((entry) => entry?.commit?.message)
+                                .filter((message) => typeof message === 'string' && message !== '') ?? [],
                         });
                     }
                     if (!res.search.pageInfo.hasNextPage || !res.search.pageInfo.endCursor)
@@ -104081,7 +104232,7 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
         else {
             try {
                 for (let page = 1;; page++) {
-                    const { data } = await octokit.rest.pulls.list({
+                    const { data } = await withRateLimitRetry(() => octokit.rest.pulls.list({
                         owner,
                         repo,
                         state: 'closed',
@@ -104089,7 +104240,7 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
                         direction: 'desc',
                         per_page: 100,
                         page,
-                    });
+                    }), options.retry);
                     results.push(...data);
                     if (data.length < 100)
                         break;
@@ -104120,6 +104271,10 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
                 warnings.push(`PR #${pr.number} in ${owner}/${repo} has no author; skipped`);
                 continue;
             }
+            if (options.skipBots === true && isBotAuthor(author, pr.user?.type)) {
+                warnings.push(`PR #${pr.number} in ${owner}/${repo} is authored by bot '${author}'; skipped (skipBots=true)`);
+                continue;
+            }
             const updatedAt = pr.updated_at ?? null;
             let bodyEditedAt = null;
             if (updatedAt !== null) {
@@ -104135,6 +104290,11 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
                         `closing references — verify before payout`);
                 }
             }
+            // GitHub auto-closes issues from commit messages in a PR, not only from
+            // the PR body. The GraphQL path already carries the commit messages;
+            // the REST path fetches them per in-window PR.
+            const commitMessages = pr.commitMessages ??
+                (await fetchPullRequestCommitMessages(octokit, owner, repo, pr.number, options.retry));
             prs.push({
                 owner,
                 repo,
@@ -104143,6 +104303,7 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
                 author,
                 mergedAt: pr.merged_at,
                 body: pr.body ?? null,
+                commitMessages,
                 updatedAt,
                 bodyEditedAt,
             });
@@ -104161,8 +104322,8 @@ async function findMergedPullRequests(octokit, repos, sinceIso) {
     });
     return { prs, warnings };
 }
-async function ingestCycle(octokit, repos, sinceIso) {
-    const { prs, warnings } = await findMergedPullRequests(octokit, repos, sinceIso);
+async function ingestCycle(octokit, repos, sinceIso, options = {}) {
+    const { prs, warnings } = await findMergedPullRequests(octokit, repos, sinceIso, options);
     const contributions = [];
     const revertedPrs = [];
     for (const pr of prs) {
@@ -104175,7 +104336,16 @@ async function ingestCycle(octokit, repos, sinceIso) {
                 title: pr.title,
             });
         }
-        const refs = extractClosingIssueRefs(pr.body);
+        // A closing keyword counts whether it appears in the PR body or in any
+        // commit message of the PR. References are resolved against this PR's repo
+        // so `owner/repo#N` is explicit and consistent (other repos are ignored).
+        const refs = new Set();
+        const context = { owner: pr.owner, repo: pr.repo };
+        for (const text of [pr.body, ...pr.commitMessages]) {
+            for (const issueNumber of extractClosingIssueRefs(text, context)) {
+                refs.add(issueNumber);
+            }
+        }
         for (const issueNumber of refs) {
             contributions.push({
                 owner: pr.owner,
@@ -106866,7 +107036,10 @@ async function main() {
     }
     // --- ingestion + issue counts ---
     const octokit = getOctokit(githubToken);
-    const { contributions, mergedPrCount, revertedPrs, warnings } = await ingestCycle(octokit, registry.repos, sinceIso);
+    if (registry.skipBots === true) {
+        info('skipBots=true: merged PRs authored by bots will be skipped');
+    }
+    const { contributions, mergedPrCount, revertedPrs, warnings } = await ingestCycle(octokit, registry.repos, sinceIso, { skipBots: registry.skipBots === true });
     for (const warning of warnings)
         core_warning(warning);
     info(`ingested ${mergedPrCount} merged PR(s) in window; ${contributions.length} (PR, issue) contribution(s) with closing references`);

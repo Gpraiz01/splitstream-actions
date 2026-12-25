@@ -105,6 +105,10 @@ export const splitstreamConfigSchema = z
     tokenContract: contractStrkey('tokenContract'),
     vaultContract: contractStrkey('vaultContract'),
     network: z.enum(['testnet', 'mainnet'], { error: "network must be 'testnet' or 'mainnet'" }),
+    skipBots: z
+      .boolean({ error: 'skipBots must be true or false' })
+      .optional()
+      .describe('Skip merged PRs authored by bots (login ending in [bot] or type Bot)'),
   })
   .strict();
 

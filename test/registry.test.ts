@@ -106,6 +106,15 @@ describe('splitstream.yml schema', () => {
   it('rejects an empty contributors list', () => {
     expectInvalid({ ...BASE, contributors: [] }, 'contributors must not be empty');
   });
+
+  it('accepts skipBots as an optional boolean', () => {
+    expect(splitstreamConfigSchema.safeParse({ ...BASE, skipBots: true }).success).toBe(true);
+    expect(splitstreamConfigSchema.safeParse({ ...BASE, skipBots: false }).success).toBe(true);
+  });
+
+  it('rejects a non-boolean skipBots value', () => {
+    expectInvalid({ ...BASE, skipBots: 'yes' }, 'skipBots must be true or false');
+  });
 });
 
 describe('loadRegistry', () => {

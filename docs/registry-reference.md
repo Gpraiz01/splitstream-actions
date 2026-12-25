@@ -21,6 +21,7 @@ unknown keys and invalid values fail the run.
 | `tokenContract` | string | `CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526` | Checksum-verified Stellar contract id (`C...`) for the SEP-41 token. |
 | `vaultContract` | string | `CABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAFNSZ` | Checksum-verified Stellar contract id (`C...`) for the vault. Required. |
 | `network` | string enum | `testnet` | Must be `testnet` or `mainnet`; selects the default RPC endpoint. |
+| `skipBots` | boolean, optional | `true` | When `true`, merged PRs authored by bots (a login ending in `[bot]`, or GitHub type `Bot`) are skipped with a warning, so Dependabot and similar PRs cannot close issues or change payouts. Omitted or `false` keeps the historical behavior. |
 
 `repos` and `contributors` are arrays of objects, not strings. The following
 complete example uses valid sample strkeys from the registry schema tests; use
@@ -41,6 +42,7 @@ oracleAccount: GCWSW5ZMOHGEBLUFKL7PZGPZKW3OMMDCAT4OMBFKWHXNIUGWGG43HQ7C
 tokenContract: CAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC526
 vaultContract: CABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAFNSZ
 network: testnet
+skipBots: true
 ```
 
 Stellar addresses and contract ids are validated for their version and
